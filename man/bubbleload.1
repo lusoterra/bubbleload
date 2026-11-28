@@ -41,5 +41,54 @@ List available profiles and exit.
 .TP
 .BR -h ", " --help
 Show help.
+.SH PROFILE DIRECTIVES
+The complete directive list is in
+.IR README.md .
+These directives detect the running desktop session at launch time instead
+of hardcoding socket or device names:
+.TP
+.B wayland
+Bind the Wayland socket named by
+.BR $WAYLAND_DISPLAY ,
+or the first
+.B wayland-*
+socket in
+.BR $XDG_RUNTIME_DIR ,
+and export
+.BR WAYLAND_DISPLAY ,
+.B XDG_SESSION_TYPE=wayland
+and
+.BR XDG_RUNTIME_DIR .
+.TP
+.B dbus-session
+Bind the Unix socket from
+.BR $DBUS_SESSION_BUS_ADDRESS
+(falling back to
+.BR $XDG_RUNTIME_DIR/bus )
+and export the address.
+.TP
+.B audio
+Bind the PipeWire and PulseAudio sockets when present, and export
+.B PULSE_SERVER
+unless it is already set.
+.TP
+.B gpu
+Dev-bind
+.BR /dev/dri
+and the NVIDIA device nodes, plus
+.B /sys
+and
+.BR /run/udev ,
+so Vulkan can enumerate the GPU.  Must appear after a
+.B dev
+directive.
+.TP
+.B desktop
+Shorthand for
+.BR wayland ,
+.BR dbus-session ,
+.B audio
+and
+.BR gpu .
 .SH SEE ALSO
 bwrap(1)
