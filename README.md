@@ -155,11 +155,42 @@ the include position.
 | `cwd` | bind and chdir to the current directory (refused if it is `$HOME` without `--allow-home`) |
 | `extra-binds` | the `--ro`/`--rw` binds from the command line, at this position |
 | `raw ARG...` | tokens passed verbatim to bwrap (escape hatch) |
+| `wayland` | bind the session's real Wayland socket and export `WAYLAND_DISPLAY`/`XDG_SESSION_TYPE` |
+| `dbus-session` | bind the session bus Unix socket and export `DBUS_SESSION_BUS_ADDRESS` |
+| `audio` | bind the PipeWire and PulseAudio sockets and export `PULSE_SERVER` |
+| `gpu` | dev-bind the DRM/NVIDIA device nodes and expose `/sys` + `/run/udev` |
+| `desktop` | shorthand for `wayland`, `dbus-session`, `audio` and `gpu` |
 
 If `extra-binds` is absent, the command line binds are emitted just before
 `project`, or at the end of the argument list when the profile has no
 `project` directive.  Read-only binds come before read-write ones, like the
 original script.
+
+### Automatic desktop integration
+
+`wayland`, `dbus-session`, `audio` and `gpu` inspect the environment and the
+host at launch time; `desktop` is shorthand for all four.  They remove the
+need to hardcode `wayland-0`/`wayland-1`, the bus path, or DRM card numbers:
+
+* `wayland` uses `$WAYLAND_DISPLAY` when it names a socket, otherwise the
+  lowest-numbered `wayland-*` socket in `$XDG_RUNTIME_DIR`.  It binds only
+  that socket, exports `WAYLAND_DISPLAY` and `XDG_SESSION_TYPE=wayland`, and
+  unsets `WAYLAND_SOCKET` so the client connects through the path.
+* `dbus-session` parses the first `unix:path=` endpoint from
+  `$DBUS_SESSION_BUS_ADDRESS` (falling back to `$XDG_RUNTIME_DIR/bus`), binds
+  it, and exports the address it used.  Abstract and TCP addresses need no
+  bind mount.
+* `audio` binds `$XDG_RUNTIME_DIR/pipewire-0` and the PulseAudio directory (or
+  its `native` socket) when they exist, and exports `PULSE_SERVER` for the
+  latter.
+* `gpu` binds `/dev/dri` and the NVIDIA device nodes with `--dev-bind-try`
+  (a plain bind would make them `nodev` and force llvmpipe), plus `/sys` and
+  `/run/udev` for device enumeration.
+
+The four directives create the standard `/run/user/$UID` directories and
+export `XDG_RUNTIME_DIR` once.  Put them after `dev /dev`, otherwise the fresh
+`/dev` mount hides the GPU device binds.  Missing sockets or devices produce a
+warning and are skipped; `--dry-run` shows exactly what was detected.
 
 The built-in generic template is embedded in the binary; it is generated at
 build time from `examples/generic.conf` (`tools/embed.sh`), so the shipped

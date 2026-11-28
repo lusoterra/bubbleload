@@ -2,10 +2,12 @@
 
 #include "util.h"
 
+#include <dirent.h>
 #include <errno.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/stat.h>
 #include <unistd.h>
 
 #define MAX_INCLUDE_DEPTH 8
@@ -36,7 +38,12 @@ enum dkind {
     D_RESOLV_CONF,
     D_PROJECT,
     D_CWD,
-    D_EXTRA_BINDS
+    D_EXTRA_BINDS,
+    D_WAYLAND,
+    D_DBUS_SESSION,
+    D_AUDIO,
+    D_GPU,
+    D_DESKTOP
 };
 
 struct dspec {
@@ -48,15 +55,19 @@ struct dspec {
 
 /* Table ordered by name for readability only; lookup is linear (tiny). */
 static const struct dspec specs[] = {
+    { "audio",           D_AUDIO,             0,  0 },
     { "bind",            D_BIND,              1,  2 },
     { "bind-try",        D_BIND_TRY,          1,  2 },
     { "chdir",           D_CHDIR,             1,  1 },
     { "cwd",             D_CWD,               0,  0 },
+    { "dbus-session",    D_DBUS_SESSION,      0,  0 },
+    { "desktop",         D_DESKTOP,           0,  0 },
     { "dev",             D_DEV,               1,  1 },
     { "die-with-parent", D_DIE_WITH_PARENT,   0,  0 },
     { "dir",             D_DIR,               1,  1 },
     { "exec",            D_EXEC,              1, -1 },
     { "extra-binds",     D_EXTRA_BINDS,       0,  0 },
+    { "gpu",             D_GPU,               0,  0 },
     { "hostname",        D_HOSTNAME,          1,  1 },
     { "include",         D_INCLUDE,           1,  1 },
     { "mask",            D_MASK,              1,  1 },
@@ -74,6 +85,7 @@ static const struct dspec specs[] = {
     { "tmpfs",           D_TMPFS,             1,  1 },
     { "unshare-all",     D_UNSHARE_ALL,       0,  0 },
     { "unsetenv",        D_UNSETENV,          1,  1 },
+    { "wayland",         D_WAYLAND,           0,  0 },
 };
 
 struct directive {
@@ -538,6 +550,381 @@ static void emit_resolv_conf(struct bl_emit *e)
     free(real);
 }
 
+/* --------------------------------------------------- desktop detection */
+
+static const char *env_value(const char *name)
+{
+    const char *v = getenv(name);
+
+    return (v != NULL && v[0] != '\0') ? v : NULL;
+}
+
+static int path_exists(const char *path)
+{
+    struct stat st;
+
+    return stat(path, &st) == 0;
+}
+
+static int path_is_socket(const char *path)
+{
+    struct stat st;
+
+    return stat(path, &st) == 0 && S_ISSOCK(st.st_mode);
+}
+
+static int path_is_dir(const char *path)
+{
+    struct stat st;
+
+    return stat(path, &st) == 0 && S_ISDIR(st.st_mode);
+}
+
+static char *join_two(const char *dir, const char *name)
+{
+    size_t n = strlen(dir);
+
+    if (n > 0u && dir[n - 1u] == '/') {
+        return xasprintf("%s%s", dir, name);
+    }
+    return xasprintf("%s/%s", dir, name);
+}
+
+static void emit_dir(struct bl_emit *e, const char *path)
+{
+    bl_group(e);
+    bl_arg(e, "--dir");
+    bl_arg(e, path);
+}
+
+static void emit_path_bind(struct bl_emit *e, const char *flag,
+                           const char *path)
+{
+    bl_group(e);
+    bl_arg(e, flag);
+    bl_arg(e, path);
+    bl_arg(e, path);
+}
+
+static void emit_env(struct bl_emit *e, const char *name, const char *value)
+{
+    bl_group(e);
+    bl_arg(e, "--setenv");
+    bl_arg(e, name);
+    bl_arg(e, value);
+}
+
+static void emit_unsetenv(struct bl_emit *e, const char *name)
+{
+    bl_group(e);
+    bl_arg(e, "--unsetenv");
+    bl_arg(e, name);
+}
+
+/* Make the standard XDG runtime directory exist inside the sandbox.  Later
+ * socket binds land on top of it; the app can still create its own sockets
+ * (discord-ipc-N, for example) without exposing the whole host directory. */
+static void emit_runtime_dirs(struct bl_emit *e, const char *runtime)
+{
+    if (e->runtime_dirs) {
+        return;
+    }
+    e->runtime_dirs = 1;
+    emit_dir(e, "/run");
+    emit_dir(e, "/run/user");
+    emit_dir(e, runtime);
+    emit_env(e, "XDG_RUNTIME_DIR", runtime);
+}
+
+/* Returns the socket path and, through display_out, the value to export as
+ * WAYLAND_DISPLAY.  WAYLAND_DISPLAY is authoritative when it names a real
+ * socket; otherwise the lowest-numbered wayland-* socket in the runtime
+ * directory is used, which is what makes this work across wayland-0,
+ * wayland-1 and later restarts. */
+static char *wayland_socket_path(const char *runtime, char **display_out)
+{
+    const char *wd = env_value("WAYLAND_DISPLAY");
+    char *path = NULL;
+
+    if (wd != NULL) {
+        if (wd[0] == '/') {
+            path = xstrdup(wd);
+        } else if (runtime != NULL) {
+            path = join_two(runtime, wd);
+        } else {
+            return NULL;
+        }
+        if (path_is_socket(path)) {
+            *display_out = xstrdup(wd);
+            return path;
+        }
+        free(path);
+    }
+    if (runtime == NULL) {
+        return NULL;
+    }
+
+    {
+        DIR *d = opendir(runtime);
+        struct dirent *de;
+        char *best = NULL;
+        long best_n = -1;
+
+        if (d == NULL) {
+            return NULL;
+        }
+        while ((de = readdir(d)) != NULL) {
+            const char *suffix;
+            char *end;
+            char *cand;
+            long n;
+
+            if (strncmp(de->d_name, "wayland-", 8u) != 0) {
+                continue;
+            }
+            suffix = de->d_name + 8u;
+            if (*suffix == '\0') {
+                continue;
+            }
+            errno = 0;
+            n = strtol(suffix, &end, 10);
+            if (errno != 0 || end == suffix || *end != '\0' || n < 0) {
+                continue;
+            }
+            cand = join_two(runtime, de->d_name);
+            if (path_is_socket(cand) && (best == NULL || n < best_n)) {
+                free(best);
+                best = xstrdup(de->d_name);
+                best_n = n;
+            }
+            free(cand);
+        }
+        closedir(d);
+        if (best == NULL) {
+            return NULL;
+        }
+        *display_out = best;
+        return join_two(runtime, best);
+    }
+}
+
+static void emit_wayland(struct bl_emit *e)
+{
+    const char *runtime = env_value("XDG_RUNTIME_DIR");
+    char *display = NULL;
+    char *sock = wayland_socket_path(runtime, &display);
+
+    if (sock == NULL) {
+        warnmsg("wayland: no Wayland socket found (WAYLAND_DISPLAY is unset "
+                "or stale, and no wayland-* socket is present in %s)",
+                runtime != NULL ? runtime : "$XDG_RUNTIME_DIR");
+        return;
+    }
+    if (runtime != NULL) {
+        emit_runtime_dirs(e, runtime);
+    }
+    emit_path_bind(e, "--bind", sock);
+    emit_env(e, "WAYLAND_DISPLAY", display);
+    /* An inherited WAYLAND_SOCKET fd is not usable after the sandbox is
+     * built; force the path-based connection to the socket we just bound. */
+    emit_unsetenv(e, "WAYLAND_SOCKET");
+    emit_env(e, "XDG_SESSION_TYPE", "wayland");
+    free(display);
+    free(sock);
+}
+
+static int hex_value(unsigned char c)
+{
+    if (c >= '0' && c <= '9') {
+        return (int)(c - '0');
+    }
+    if (c >= 'a' && c <= 'f') {
+        return (int)(c - 'a') + 10;
+    }
+    if (c >= 'A' && c <= 'F') {
+        return (int)(c - 'A') + 10;
+    }
+    return -1;
+}
+
+/* D-Bus escapes non-printable bytes in addresses as %XX. */
+static char *decode_percent(const char *s, size_t len)
+{
+    struct buf b;
+    size_t i;
+
+    buf_init(&b);
+    for (i = 0; i < len; i++) {
+        if (s[i] == '%' && i + 2u < len) {
+            int hi = hex_value((unsigned char)s[i + 1u]);
+            int lo = hex_value((unsigned char)s[i + 2u]);
+
+            if (hi >= 0 && lo >= 0) {
+                char c = (char)((hi << 4) | lo);
+
+                buf_putn(&b, &c, 1u);
+                i += 2u;
+                continue;
+            }
+        }
+        buf_putn(&b, s + i, 1u);
+    }
+    return buf_take(&b);
+}
+
+/* First unix:path= endpoint of a D-Bus address.  Abstract sockets and TCP
+ * transports do not need a bind mount (the network namespace is shared), so
+ * they yield NULL and only the environment variable is exported. */
+static char *dbus_path_from_address(const char *addr)
+{
+    static const char prefix[] = "unix:path=";
+    const char *p = strstr(addr, prefix);
+    const char *value;
+    const char *end;
+
+    if (p == NULL) {
+        return NULL;
+    }
+    value = p + sizeof prefix - 1u;
+    end = value;
+    while (*end != '\0' && *end != ';' && *end != ',') {
+        end++;
+    }
+    return decode_percent(value, (size_t)(end - value));
+}
+
+static void emit_dbus_session(struct bl_emit *e)
+{
+    const char *runtime = env_value("XDG_RUNTIME_DIR");
+    const char *addr = env_value("DBUS_SESSION_BUS_ADDRESS");
+    char *path = NULL;
+
+    if (addr != NULL) {
+        path = dbus_path_from_address(addr);
+    }
+    if (path == NULL && runtime != NULL) {
+        char *def = join_two(runtime, "bus");
+
+        if (path_is_socket(def)) {
+            path = def;
+        } else {
+            free(def);
+        }
+    }
+
+    if (path != NULL) {
+        int real = path_is_socket(path);
+
+        if (!real) {
+            warnmsg("dbus-session: %s is not a socket, binding it with "
+                    "--bind-try", path);
+        }
+        if (runtime != NULL) {
+            emit_runtime_dirs(e, runtime);
+        }
+        emit_path_bind(e, real ? "--bind" : "--bind-try", path);
+    }
+
+    if (addr != NULL) {
+        emit_env(e, "DBUS_SESSION_BUS_ADDRESS", addr);
+    } else if (path != NULL) {
+        char *value = xasprintf("unix:path=%s", path);
+
+        emit_env(e, "DBUS_SESSION_BUS_ADDRESS", value);
+        free(value);
+    } else {
+        warnmsg("dbus-session: no session bus found "
+                "(DBUS_SESSION_BUS_ADDRESS is unset and %s/bus does not "
+                "exist)", runtime != NULL ? runtime : "$XDG_RUNTIME_DIR");
+    }
+    free(path);
+}
+
+static void emit_audio(struct bl_emit *e)
+{
+    const char *runtime = env_value("XDG_RUNTIME_DIR");
+    char *pipewire;
+    char *pulse_dir;
+    char *pulse_native;
+    int pipewire_ok;
+    int pulse_ok;
+
+    if (runtime == NULL) {
+        warnmsg("audio: $XDG_RUNTIME_DIR is not set");
+        return;
+    }
+    pipewire = join_two(runtime, "pipewire-0");
+    pulse_dir = join_two(runtime, "pulse");
+    pulse_native = join_two(runtime, "pulse/native");
+    pipewire_ok = path_is_socket(pipewire);
+    pulse_ok = path_is_socket(pulse_native);
+
+    emit_runtime_dirs(e, runtime);
+    if (pipewire_ok) {
+        emit_path_bind(e, "--bind", pipewire);
+    }
+    if (path_is_dir(pulse_dir)) {
+        emit_path_bind(e, "--bind", pulse_dir);
+    } else if (pulse_ok) {
+        emit_path_bind(e, "--bind", pulse_native);
+    }
+    if (pulse_ok) {
+        if (env_value("PULSE_SERVER") == NULL) {
+            char *server = xasprintf("unix:%s", pulse_native);
+
+            emit_env(e, "PULSE_SERVER", server);
+            free(server);
+        }
+    }
+    if (!pipewire_ok && !pulse_ok) {
+        warnmsg("audio: neither pipewire-0 nor a PulseAudio socket is "
+                "present in %s", runtime);
+    }
+    free(pipewire);
+    free(pulse_dir);
+    free(pulse_native);
+}
+
+static void emit_gpu(struct bl_emit *e)
+{
+    static const char *const nvidia[] = {
+        "nvidiactl", "nvidia0", "nvidia1", "nvidia2", "nvidia3",
+        "nvidia-uvm", "nvidia-uvm-tools", "nvidia-modeset", "nvidia-caps"
+    };
+    size_t i;
+
+    /* Mesa/Vulkan read sysfs and udev data to identify the DRM device. */
+    emit_path_bind(e, "--ro-bind-try", "/sys");
+    emit_path_bind(e, "--ro-bind-try", "/run/udev");
+
+    /* --dev-bind, not --bind: a plain bind makes the device node "nodev",
+     * so Vulkan enumerates nothing and silently falls back to llvmpipe. */
+    if (path_exists("/dev/dri")) {
+        emit_path_bind(e, "--dev-bind-try", "/dev/dri");
+    }
+    for (i = 0; i < sizeof nvidia / sizeof nvidia[0]; i++) {
+        char *path = xasprintf("/dev/%s", nvidia[i]);
+
+        if (path_exists(path)) {
+            emit_path_bind(e, "--dev-bind-try", path);
+        }
+        free(path);
+    }
+}
+
+static void emit_desktop(struct bl_emit *e)
+{
+    const char *runtime = env_value("XDG_RUNTIME_DIR");
+
+    if (runtime != NULL) {
+        emit_runtime_dirs(e, runtime);
+    }
+    emit_wayland(e);
+    emit_dbus_session(e);
+    emit_audio(e);
+    emit_gpu(e);
+}
+
 static void emit_directive(struct bl_emit *e, const struct directive *d)
 {
     size_t i;
@@ -629,6 +1016,21 @@ static void emit_directive(struct bl_emit *e, const struct directive *d)
         for (i = 0; i < d->args.len; i++) {
             bl_arg(e, d->args.v[i]);
         }
+        return;
+    case D_WAYLAND:
+        emit_wayland(e);
+        return;
+    case D_DBUS_SESSION:
+        emit_dbus_session(e);
+        return;
+    case D_AUDIO:
+        emit_audio(e);
+        return;
+    case D_GPU:
+        emit_gpu(e);
+        return;
+    case D_DESKTOP:
+        emit_desktop(e);
         return;
     default:
         die("internal error: unhandled directive at %s:%d", d->file, d->line);
@@ -727,6 +1129,7 @@ void bl_emit_init(struct bl_emit *e)
     strvec_init(&e->mkdirs);
     strvec_init(&e->cmd);
     e->has_exec = 0;
+    e->runtime_dirs = 0;
     bl_group(e);
     bl_arg(e, "bwrap");
 }

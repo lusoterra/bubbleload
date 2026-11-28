@@ -551,6 +551,130 @@ run_bin "" -y -n -p no-proj -P "$PROJ" -w "$RW" prog
 assert_argv "extra binds go last without a project directive" -- \
     bwrap --hostname no-proj --bind "$RW" "$RW" prog
 
+echo "== desktop auto-detection =="
+
+if command -v python3 >/dev/null 2>&1; then
+    RT="$TMP/runtime"
+    mkdir -p "$RT/pulse"
+    python3 - "$RT" <<'PY'
+import os
+import socket
+import sys
+
+rt = sys.argv[1]
+for rel in ("wayland-1", "wayland-3", "bus", "pipewire-0",
+            "pulse/native"):
+    s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+    s.bind(os.path.join(rt, rel))
+    s.close()
+PY
+
+    cat >"$CFG/wayland-auto.conf" <<'EOF'
+wayland
+EOF
+    cat >"$CFG/dbus-auto.conf" <<'EOF'
+dbus-session
+EOF
+    cat >"$CFG/audio-auto.conf" <<'EOF'
+audio
+EOF
+    cat >"$CFG/desktop-auto.conf" <<'EOF'
+desktop
+EOF
+
+    run_raw "" env XDG_RUNTIME_DIR="$RT" WAYLAND_DISPLAY=wayland-3 \
+        "$BIN" -y -n -p wayland-auto prog
+    assert_argv "wayland: WAYLAND_DISPLAY socket is bound" -- \
+        bwrap \
+        --dir /run --dir /run/user --dir "$RT" \
+        --setenv XDG_RUNTIME_DIR "$RT" \
+        --bind "$RT/wayland-3" "$RT/wayland-3" \
+        --setenv WAYLAND_DISPLAY wayland-3 \
+        --unsetenv WAYLAND_SOCKET \
+        --setenv XDG_SESSION_TYPE wayland \
+        prog
+
+    run_raw "" env -u WAYLAND_DISPLAY XDG_RUNTIME_DIR="$RT" \
+        "$BIN" -y -n -p wayland-auto prog
+    assert_argv "wayland: falls back to the first wayland-* socket" -- \
+        bwrap \
+        --dir /run --dir /run/user --dir "$RT" \
+        --setenv XDG_RUNTIME_DIR "$RT" \
+        --bind "$RT/wayland-1" "$RT/wayland-1" \
+        --setenv WAYLAND_DISPLAY wayland-1 \
+        --unsetenv WAYLAND_SOCKET \
+        --setenv XDG_SESSION_TYPE wayland \
+        prog
+
+    run_raw "" env XDG_RUNTIME_DIR="$RT" WAYLAND_DISPLAY=wayland-9 \
+        "$BIN" -y -n -p wayland-auto prog
+    assert_argv "wayland: ignores a stale WAYLAND_DISPLAY" -- \
+        bwrap \
+        --dir /run --dir /run/user --dir "$RT" \
+        --setenv XDG_RUNTIME_DIR "$RT" \
+        --bind "$RT/wayland-1" "$RT/wayland-1" \
+        --setenv WAYLAND_DISPLAY wayland-1 \
+        --unsetenv WAYLAND_SOCKET \
+        --setenv XDG_SESSION_TYPE wayland \
+        prog
+
+    run_raw "" env -u DBUS_SESSION_BUS_ADDRESS XDG_RUNTIME_DIR="$RT" \
+        "$BIN" -y -n -p dbus-auto prog
+    assert_argv "dbus-session: falls back to \$XDG_RUNTIME_DIR/bus" -- \
+        bwrap \
+        --dir /run --dir /run/user --dir "$RT" \
+        --setenv XDG_RUNTIME_DIR "$RT" \
+        --bind "$RT/bus" "$RT/bus" \
+        --setenv DBUS_SESSION_BUS_ADDRESS "unix:path=$RT/bus" \
+        prog
+
+    run_raw "" env XDG_RUNTIME_DIR="$RT" \
+        DBUS_SESSION_BUS_ADDRESS="unix:path=$RT/bus" \
+        "$BIN" -y -n -p dbus-auto prog
+    assert_argv "dbus-session: honours DBUS_SESSION_BUS_ADDRESS" -- \
+        bwrap \
+        --dir /run --dir /run/user --dir "$RT" \
+        --setenv XDG_RUNTIME_DIR "$RT" \
+        --bind "$RT/bus" "$RT/bus" \
+        --setenv DBUS_SESSION_BUS_ADDRESS "unix:path=$RT/bus" \
+        prog
+
+    run_raw "" env -u PULSE_SERVER XDG_RUNTIME_DIR="$RT" \
+        "$BIN" -y -n -p audio-auto prog
+    assert_argv "audio: binds PipeWire and PulseAudio sockets" -- \
+        bwrap \
+        --dir /run --dir /run/user --dir "$RT" \
+        --setenv XDG_RUNTIME_DIR "$RT" \
+        --bind "$RT/pipewire-0" "$RT/pipewire-0" \
+        --bind "$RT/pulse" "$RT/pulse" \
+        --setenv PULSE_SERVER "unix:$RT/pulse/native" \
+        prog
+
+    run_raw "" env XDG_RUNTIME_DIR="$RT" WAYLAND_DISPLAY=wayland-3 \
+        DBUS_SESSION_BUS_ADDRESS="unix:path=$RT/bus" \
+        "$BIN" -y -n -p desktop-auto prog
+    assert_stdout_has "desktop: includes the Wayland socket" \
+        "--bind $RT/wayland-3 $RT/wayland-3"
+    assert_stdout_has "desktop: includes the session bus" \
+        "--bind $RT/bus $RT/bus"
+    assert_stdout_has "desktop: includes PipeWire" \
+        "--bind $RT/pipewire-0 $RT/pipewire-0"
+    assert_stdout_has "desktop: includes sysfs for Vulkan" \
+        "--ro-bind-try /sys /sys"
+
+    if [ -e /dev/dri ]; then
+        run_raw "" env XDG_RUNTIME_DIR="$RT" WAYLAND_DISPLAY=wayland-3 \
+            DBUS_SESSION_BUS_ADDRESS="unix:path=$RT/bus" \
+            "$BIN" -y -n -p desktop-auto prog
+        assert_stdout_has "desktop: dev-binds the DRM nodes" \
+            "--dev-bind-try /dev/dri /dev/dri"
+    else
+        echo "skip desktop DRM bind: /dev/dri is not present"
+    fi
+else
+    echo "skip desktop auto-detection: python3 is not installed"
+fi
+
 echo "== argument passthrough =="
 
 run_bin "" -y -n -p plain -P "$PROJ" prog -w --rw "x y" "it's" '$HOME' "" -p

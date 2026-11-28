@@ -21,6 +21,7 @@ struct bl_emit {
     struct strvec mkdirs;      /* host side mkdir -p paths, in file order */
     struct strvec cmd;         /* arguments of the "exec" directive */
     int has_exec;
+    int runtime_dirs;          /* auto directives already created /run/user/... */
 };
 
 void bl_emit_init(struct bl_emit *e);
