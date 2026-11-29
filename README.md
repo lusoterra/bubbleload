@@ -149,7 +149,8 @@ the include position.
 | `dir`, `tmpfs`, `proc`, `dev`, `chdir` `PATH` | matching bwrap flags |
 | `setenv NAME VALUE`, `unsetenv NAME` | matching bwrap flags |
 | `mask PATH` | `--ro-bind /dev/null PATH` |
-| `mkdir PATH` | **host side**: `mkdir -p PATH` before launching, so later binds do not fail |
+| `mkdir PATH [MODE]` | **host side**: `mkdir -p PATH` before launching, so later binds do not fail; MODE is octal and is also applied with `chmod` (default `0777` minus the umask) |
+| `host-symlink TARGET LINK` | **host side**: create or replace the symlink LINK before launching; an existing non-symlink is left alone with a warning |
 | `resolv-conf` | if `realpath(/etc/resolv.conf)` is outside `/etc`, add `--ro-bind` of it to itself (systemd-resolved setups) |
 | `project` | `--bind $PROJECT $PROJECT --chdir $PROJECT` (no-op with a note if `$PROJECT` is unset) |
 | `cwd` | bind and chdir to the current directory (refused if it is `$HOME` without `--allow-home`) |
@@ -292,8 +293,8 @@ MIT, see `LICENSE`.
   lists `generic`); if it still does not exist it prints a note on stderr and
   exits 0 (an empty list is not an error).
 * **`--dry-run`** has no side effects: it does not create `mkdir` directories
-  and does not require `bwrap` to be installed.  It still prints the
-  "not found in PATH" warning for `BINARY`.
+  or `host-symlink` links, and does not require `bwrap` to be installed.  It
+  still prints the "not found in PATH" warning for `BINARY`.
 * **`bwrap` missing** is only diagnosed when actually launching, with
   `bwrap was not found in PATH; install bubblewrap first`.
 * **Variable expansion details.**  `~` is expanded before `$VAR`, so

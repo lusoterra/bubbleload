@@ -384,6 +384,30 @@ static int list_profiles(const char *dir)
 
 /* --------------------------------------------------------------- output */
 
+/* Host side ln -sfn, but never replace a real file or socket. */
+static void make_host_symlink(const char *target, const char *link)
+{
+    char buf[4096];
+    ssize_t n = readlink(link, buf, sizeof buf - 1u);
+
+    if (n >= 0) {
+        buf[n] = '\0';
+        if (strcmp(buf, target) == 0) {
+            return;
+        }
+        if (unlink(link) != 0) {
+            warnmsg("host-symlink %s: %s", link, strerror(errno));
+            return;
+        }
+    } else if (errno != ENOENT) {
+        warnmsg("host-symlink %s: %s", link, strerror(errno));
+        return;
+    }
+    if (symlink(target, link) != 0) {
+        warnmsg("host-symlink %s: %s", link, strerror(errno));
+    }
+}
+
 static void print_dry_run(const struct bl_emit *e)
 {
     size_t g;
@@ -629,7 +653,20 @@ int main(int argc, char **argv)
         size_t k;
 
         for (k = 0; k < emit.mkdirs.len; k++) {
-            mkdir_p(emit.mkdirs.v[k], 0777);
+            size_t mode = emit.mkdir_modes.v[k];
+
+            if (mode == (size_t)-1) {
+                mkdir_p(emit.mkdirs.v[k], 0777);
+            } else {
+                mkdir_p(emit.mkdirs.v[k], (mode_t)mode);
+                if (chmod(emit.mkdirs.v[k], (mode_t)mode) != 0) {
+                    die("chmod %s: %s", emit.mkdirs.v[k], strerror(errno));
+                }
+            }
+        }
+        for (k = 0; k < emit.link_paths.len; k++) {
+            make_host_symlink(emit.link_targets.v[k],
+                              emit.link_paths.v[k]);
         }
     }
 

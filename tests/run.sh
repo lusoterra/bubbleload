@@ -102,6 +102,16 @@ die-with-parent
 project
 EOF
 
+cat >"$CFG/hostside.conf" <<'EOF'
+hostname hostside
+mkdir $PROJECT/hostdir 0700
+host-symlink target $PROJECT/hostlink
+EOF
+
+cat >"$CFG/badmode.conf" <<'EOF'
+mkdir $PROJECT/hostdir 999
+EOF
+
 cat >"$CFG/extra-default.conf" <<'EOF'
 hostname extra-default
 project
@@ -368,6 +378,13 @@ run_bin "" -y -n -P "$PROJ" -p expand prog
 assert_argv 'variables $PROJECT/$PWD/$UID/${..}/~ are expanded' -- \
     bwrap --hostname "host-$(id -u)" --dir "$PROJ/sub" \
     --pwd "$(pwd -P)" --tilde "$HOME/x" --braced "$PROJ" prog
+
+run_bin "" -y -n -P "$PROJ" -p hostside prog
+assert_argv "host-side mkdir/host-symlink emit no bwrap args" -- \
+    bwrap --hostname hostside prog
+
+run_bin "" -y -n -P "$PROJ" -p badmode prog
+assert_fail "invalid mkdir mode is rejected" "invalid mkdir mode"
 
 run_bin "" -y -n -p ../../etc/passwd prog
 assert_fail "path traversal in -p is rejected" "invalid profile name"

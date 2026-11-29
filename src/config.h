@@ -19,6 +19,9 @@ struct bl_emit {
     struct strvec argv;        /* bwrap argv, argv.v[0] == "bwrap" */
     struct sizevec groups;     /* indexes into argv: one per printed line */
     struct strvec mkdirs;      /* host side mkdir -p paths, in file order */
+    struct sizevec mkdir_modes;/* matching modes, (size_t)-1 for the default */
+    struct strvec link_targets;/* host side symlink targets, in file order */
+    struct strvec link_paths;  /* matching symlink paths */
     struct strvec cmd;         /* arguments of the "exec" directive */
     int has_exec;
     int runtime_dirs;          /* auto directives already created /run/user/... */

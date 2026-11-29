@@ -35,6 +35,7 @@ enum dkind {
     D_UNSETENV,
     D_MASK,
     D_MKDIR,
+    D_HOST_SYMLINK,
     D_RESOLV_CONF,
     D_PROJECT,
     D_CWD,
@@ -68,10 +69,11 @@ static const struct dspec specs[] = {
     { "exec",            D_EXEC,              1, -1 },
     { "extra-binds",     D_EXTRA_BINDS,       0,  0 },
     { "gpu",             D_GPU,               0,  0 },
+    { "host-symlink",    D_HOST_SYMLINK,      2,  2 },
     { "hostname",        D_HOSTNAME,          1,  1 },
     { "include",         D_INCLUDE,           1,  1 },
     { "mask",            D_MASK,              1,  1 },
-    { "mkdir",           D_MKDIR,             1,  1 },
+    { "mkdir",           D_MKDIR,             1,  2 },
     { "new-session",     D_NEW_SESSION,       0,  0 },
     { "proc",            D_PROC,              1,  1 },
     { "project",         D_PROJECT,           0,  0 },
@@ -1037,6 +1039,20 @@ static void emit_directive(struct bl_emit *e, const struct directive *d)
     }
 }
 
+static size_t parse_mode(const struct directive *d, const char *s)
+{
+    char *end;
+    unsigned long v;
+
+    errno = 0;
+    v = strtoul(s, &end, 8);
+    if (errno != 0 || end == s || *end != '\0' || v > 0777u) {
+        die("%s:%d: invalid mkdir mode '%s' (use octal 0000-0777)",
+            d->file, d->line, s);
+    }
+    return (size_t)v;
+}
+
 static void interpret(struct loader *ld)
 {
     struct bl_emit *e = ld->emit;
@@ -1072,6 +1088,15 @@ static void interpret(struct loader *ld)
         case D_MKDIR:
             /* Host side, applied right before exec. */
             strvec_push(&e->mkdirs, d->args.v[0]);
+            sizevec_push(&e->mkdir_modes,
+                         d->args.len == 2u
+                             ? parse_mode(d, d->args.v[1])
+                             : (size_t)-1);
+            break;
+        case D_HOST_SYMLINK:
+            /* Host side, applied after the mkdir directories exist. */
+            strvec_push(&e->link_targets, d->args.v[0]);
+            strvec_push(&e->link_paths, d->args.v[1]);
             break;
         case D_RESOLV_CONF:
             emit_resolv_conf(e);
@@ -1127,6 +1152,9 @@ void bl_emit_init(struct bl_emit *e)
     strvec_init(&e->argv);
     sizevec_init(&e->groups);
     strvec_init(&e->mkdirs);
+    sizevec_init(&e->mkdir_modes);
+    strvec_init(&e->link_targets);
+    strvec_init(&e->link_paths);
     strvec_init(&e->cmd);
     e->has_exec = 0;
     e->runtime_dirs = 0;
@@ -1139,6 +1167,9 @@ void bl_emit_free(struct bl_emit *e)
     strvec_free(&e->argv);
     sizevec_free(&e->groups);
     strvec_free(&e->mkdirs);
+    sizevec_free(&e->mkdir_modes);
+    strvec_free(&e->link_targets);
+    strvec_free(&e->link_paths);
     strvec_free(&e->cmd);
     e->has_exec = 0;
 }
