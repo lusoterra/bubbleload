@@ -128,6 +128,11 @@ cat >"$CFG/no-proj.conf" <<'EOF'
 hostname no-proj
 EOF
 
+cat >"$CFG/proj-only.conf" <<'EOF'
+hostname proj-only
+project
+EOF
+
 # ok1..ok9: 8 nested includes, just under the limit.
 for n in 1 2 3 4 5 6 7 8 9; do
     if [ "$n" -lt 9 ]; then
@@ -567,6 +572,16 @@ assert_argv "explicit extra-binds directive controls placement" -- \
 run_bin "" -y -n -p no-proj -P "$PROJ" -w "$RW" prog
 assert_argv "extra binds go last without a project directive" -- \
     bwrap --hostname no-proj --bind "$RW" "$RW" prog
+
+run_bin "" -y -n -p proj-only -w "$RW" prog
+assert_argv "extra binds survive a no-op project directive" -- \
+    bwrap --hostname proj-only --bind "$RW" "$RW" prog
+
+# cwd == $HOME is refused without --allow-home, but -w must still bind.
+run_raw "" bash -c 'cd "$1" && exec "$2" -y -n -p cwd -w "$3" prog' \
+    _ "$HOME" "$BIN" "$RW"
+assert_argv "extra binds survive a refused cwd directive" -- \
+    bwrap --die-with-parent --bind "$RW" "$RW" prog
 
 echo "== desktop auto-detection =="
 

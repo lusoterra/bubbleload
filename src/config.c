@@ -1058,15 +1058,17 @@ static void interpret(struct loader *ld)
     struct bl_emit *e = ld->emit;
     const struct bl_ctx *ctx = ld->ctx;
     int has_extra = 0;
-    int has_project = 0;
+    /* Whether the implicit command-line binds (the "before project" default)
+     * have already been emitted.  This is only skipped when an explicit
+     * "extra-binds" directive is present; otherwise the binds are emitted once
+     * at the first effective project/cwd mount, or at the very end when there
+     * is no effective mount at all. */
+    int default_extra_emitted = 0;
     size_t i;
 
     for (i = 0; i < ld->len; i++) {
         if (ld->list[i].kind == D_EXTRA_BINDS) {
             has_extra = 1;
-        } else if (ld->list[i].kind == D_PROJECT ||
-                   ld->list[i].kind == D_CWD) {
-            has_project = 1;
         }
     }
 
@@ -1113,8 +1115,9 @@ static void interpret(struct loader *ld)
             }
             /* Without an explicit "extra-binds" directive the command line
              * binds are placed just before the project mount. */
-            if (!has_extra) {
+            if (!has_extra && !default_extra_emitted) {
                 emit_extra_binds(e, ctx);
+                default_extra_emitted = 1;
             }
             emit_project(e, ctx);
             break;
@@ -1125,8 +1128,9 @@ static void interpret(struct loader *ld)
                         "(use --allow-home)", d->file, d->line);
                 break;
             }
-            if (!has_extra) {
+            if (!has_extra && !default_extra_emitted) {
                 emit_extra_binds(e, ctx);
+                default_extra_emitted = 1;
             }
             bl_group(e);
             bl_arg(e, "--bind");
@@ -1140,7 +1144,7 @@ static void interpret(struct loader *ld)
             break;
         }
     }
-    if (!has_extra && !has_project) {
+    if (!has_extra && !default_extra_emitted) {
         emit_extra_binds(e, ctx);
     }
 }
