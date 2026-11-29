@@ -22,7 +22,11 @@ DEPS    := $(OBJS:.o=.d) $(SANOBJS:.o=.d)
 EMBED   := $(BUILD)/generic_default.h
 
 WARN ?= -Wall -Wextra -Wpedantic -Werror
-STD  ?= -std=c11 -D_POSIX_C_SOURCE=200809L
+# _XOPEN_SOURCE=700 (implies _POSIX_C_SOURCE=200809L) is needed so that glibc
+# declares realpath(3), which it gates on the XSI extensions rather than the
+# POSIX base.  Without it the build silently depends on _FORTIFY_SOURCE being
+# defined, so "make HARD=" would fail with -Werror.
+STD  ?= -std=c11 -D_XOPEN_SOURCE=700
 # Hardening flags we add ourselves.  Builds that already pass their own (Arch's
 # makepkg CFLAGS carry -D_FORTIFY_SOURCE and -fstack-protector-strong) must
 # override this, e.g. "make HARD=", otherwise _FORTIFY_SOURCE is redefined and

@@ -33,15 +33,15 @@ post-install script.  Profiles live in `$XDG_CONFIG_HOME/bubbleload` (falling
 back to `~/.config/bubbleload`) and the binary creates that directory itself
 on first launch, seeding `generic.conf` from its built-in copy (see below).
 
-The build is `-std=c11 -Wall -Wextra -Wpedantic -Werror` with
-`-O2 -D_FORTIFY_SOURCE=2 -fstack-protector-strong -fPIE -pie`; the test target
-additionally builds with `-fsanitize=address,undefined` and runs the whole
-suite under it.  Builds that already pass their own hardening flags must
+The build is `-std=c11 -D_XOPEN_SOURCE=700 -Wall -Wextra -Wpedantic -Werror`
+with `-O2 -D_FORTIFY_SOURCE=2 -fstack-protector-strong -fPIE -pie`; the test
+target additionally builds with `-fsanitize=address,undefined` and runs the
+whole suite under it.  Builds that already pass their own hardening flags must
 override `HARD` (Arch's `makepkg.conf` does; the AUR PKGBUILD uses
 `make HARD=`), otherwise `_FORTIFY_SOURCE` is redefined and `-Werror` rejects
-it.  `WARN` can be overridden the same way.  `bwrap` is only needed at run
-time, not for the tests (they use `--dry-run`), except for the optional smoke
-test.
+it.  `WARN` and `STD` can be overridden the same way.  `bwrap` is only needed
+at run time, not for the tests (they use `--dry-run`), except for the optional
+smoke test.
 
 The sanitizer run disables LeakSanitizer (`detect_leaks=0`) because the error
 paths intentionally `exit(1)` with a few allocations still live; the successful
